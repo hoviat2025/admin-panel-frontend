@@ -9,10 +9,23 @@ export interface Snapshot {
 }
 export interface MergeResult extends DuplicateGroup {
   action: string; message?: string; records?: Snapshot[];
+  records_token?: string;
   proposals?: DuplicateGroup[];
   requested_group?: DuplicateGroup;
   resolved_ids?: Record<string, number>;
-  plan?: { blocked: string[]; operation: "keep_unchanged_archive_others"; keep_id: number; archive_ids: number[]; bookmarks?: string; sources?: string };
+  plan?: {
+    blocked: string[]; operation: "keep_unchanged_archive_others" | "merge_recent_content";
+    keep_id: number; archive_ids: number[]; bookmarks?: string; sources?: string;
+    content?: {
+      name?: ContentChoice<string>;
+      description?: ContentChoice<{ description: string }>;
+      location?: ContentChoice<{ address?: string; postal_code?: string; city?: string; country_code?: string; state?: string; latitude?: number; longitude?: number; google_maps_url?: string }>;
+      phones?: ContentChoice<Snapshot["contacts"]>;
+    };
+  };
+}
+export interface ContentChoice<T> {
+  value: T; record_id: number; basis: "message_id" | "mixed" | "timestamp" | "address_fallback"; message_id: number | null;
 }
 export interface CompactPage { records: import("./duplicateReviewExport").CompactRecord[]; ceiling: number; next_after: number | null }
 export interface ArchivePage { records: { original_id: number; survivor_id: number | null; reason: string; archived_at: string }[]; next_after: number | null }

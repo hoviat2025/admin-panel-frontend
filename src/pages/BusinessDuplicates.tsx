@@ -5,13 +5,40 @@ import { Button } from "@/components/ui/button";
 import { fetchCategories, fetchLocationCatalogue } from "@/lib/serviceApi";
 import { Category } from "@/types/service";
 import { addDuplicateFiles, archivePage, archivedRecord, combineDuplicateFiles, downloadDuplicateFile, duplicateGroupKey, exportDuplicatePage, mergeDuplicateGroups,
-  readableDuplicateReport, type ArchivePage, type DuplicateGroup, type LoadedDuplicateFile, type MergeResult } from "@/lib/businessDuplicates";
+  readableDuplicateReport, type ArchivePage, type ContentChoice, type DuplicateGroup, type LoadedDuplicateFile, type MergeResult } from "@/lib/businessDuplicates";
 import { buildReviewFiles, reviewZip, type CompactRecord } from "@/lib/duplicateReviewExport";
 import prompt from "@/data/business-duplicates-prompt.txt?raw";
 import "./service-management.css";
 import "./business-duplicates.css";
 
 const errorMessage = (e: unknown) => e instanceof Error ? e.message : "عملیات ناموفق بود؛ دوباره تلاش کنید.";
+
+function sourceLabel(choice: ContentChoice<unknown>) {
+  const basis = {
+    message_id: "شماره پیام در همان کانال",
+    mixed: "شماره پیام در هر کانال و زمان به‌روزرسانی بین کانال‌ها",
+    timestamp: "زمان به‌روزرسانی یا ثبت، در صورت نیاز",
+    address_fallback: "نشانی کامل‌تر از نسخه هم‌خوان",
+  }[choice.basis];
+  return `از رکورد #${choice.record_id}${choice.message_id ? `، پیام ${choice.message_id}` : ""} · ${basis}`;
+}
+
+function MergedContent({ content }: { content: NonNullable<NonNullable<MergeResult["plan"]>["content"]> }) {
+  const location = content.location?.value;
+  const address = location && [location.address, location.postal_code, location.city, location.state, location.country_code].filter(Boolean).join("، ");
+  return <section className="duplicate-incremental" aria-label="نتیجه ادغام">
+    <h4 className="font-bold">نتیجه ادغام</h4>
+    {content.name && <p>{content.name.value}<br /><small>{sourceLabel(content.name)}</small></p>}
+    {content.location && <p><strong>نشانی </strong><bdi>{address || "—"}</bdi>
+      {location?.latitude != null && location.longitude != null && <> · <bdi>{location.latitude}, {location.longitude}</bdi></>}
+      {location?.google_maps_url && <><br /><bdi>{location.google_maps_url}</bdi></>}
+      <br /><small>{sourceLabel(content.location)}</small></p>}
+    <p><strong>شماره‌های تلفن </strong>{content.phones?.value.length ? content.phones.value.map((phone, i) => <span key={phone.value}>
+      {i > 0 && "، "}<bdi>{phone.value}</bdi>{!phone.is_visible && " (پنهان)"}
+    </span>) : "—"}{content.phones && <><br /><small>{sourceLabel(content.phones)}</small></>}</p>
+    {content.description && <details><summary>توضیحات نهایی</summary><p className="whitespace-pre-wrap">{content.description.value.description}</p><small>{sourceLabel(content.description)}</small></details>}
+  </section>;
+}
 
 export default function BusinessDuplicates() {
   const [cities, setCities] = useState<string[]>([]);
@@ -137,6 +164,10 @@ export default function BusinessDuplicates() {
         setMessage("این مورد قابل حذف نیست؛ توضیح کنار مقایسه را بررسی کنید.");
         return;
       }
+      if (refreshed.plan?.content && (!result.records_token || refreshed.records_token !== result.records_token)) {
+        setMessage("اطلاعات تغییر کرده است. نتیجه به‌روز را بررسی کنید و سپس ادغام را انجام دهید.");
+        return;
+      }
       await removeRecords([refreshed], updated);
     });
   }
@@ -155,7 +186,7 @@ export default function BusinessDuplicates() {
       }
       setArchiveLoaded(false);
       const failed = updated.filter(r => r.action === "error").length;
-      setMessage(failed ? "بعضی موارد حذف نشدند؛ توضیح خطا را ببینید و مقایسه را دوباره دریافت کنید." : "نسخه‌های تکراری حذف و بایگانی شدند؛ نسخه نگه‌داری‌شده تغییری نکرد.");
+      setMessage(failed ? "بعضی موارد انجام نشدند. توضیح خطا را ببینید و مقایسه را دوباره دریافت کنید." : "نتیجه ذخیره شد و نسخه‌های تکراری بایگانی شدند.");
   }
 
   const actionable = results.filter(r => r.action === "preview" && r.confidence === "likely");
@@ -212,10 +243,11 @@ export default function BusinessDuplicates() {
           <p>{record.categories.length} دسته · {record.bookmarks.length} ذخیره</p>
           <details><summary>تمام جزئیات و متن منبع</summary><pre dir="ltr">{JSON.stringify(record, null, 2)}</pre></details>
         </section>)}</div>
-        {r.plan && r.action === "preview" && <p>نسخه #{r.keep_id} نگه داشته می‌شود و {r.remove_ids.length} نسخه دیگر حذف می‌شود. نسخه کامل موارد حذف‌شده در بایگانی باقی می‌ماند.</p>}
+        {r.plan?.content && r.action === "preview" && <MergedContent content={r.plan.content} />}
+        {r.plan && r.action === "preview" && <p>رکورد #{r.keep_id} باقی می‌ماند و {r.remove_ids.length} نسخه تکراری بایگانی می‌شود.</p>}
         {r.action === "preview" && r.confidence === "possible" && <div className="duplicate-incremental"><p>اگر همه این موارد مربوط به یک کسب‌وکارند، نسخه کامل‌تر را انتخاب کنید؛ در شرایط برابر، جدیدتر اولویت دارد. دکمه زیر نسخه انتخابی را نگه می‌دارد و بقیه را حذف می‌کند.</p><div className="duplicate-controls"><label>نسخه قابل نگه‌داری<select disabled={busy} value={keeperChoices[duplicateGroupKey(r)] ?? r.keep_id} onChange={e => setKeeperChoices(old => ({ ...old, [duplicateGroupKey(r)]: Number(e.target.value) }))}>{r.records?.map(record => <option value={record.service.id} key={record.service.id}>#{record.service.id} · {record.service.name}</option>)}</select></label><Button variant="destructive" disabled={busy} onClick={() => removePossible(r)}>نگه‌داری این نسخه و حذف بقیه</Button></div></div>}
         {r.action === "preview" && r.confidence === "likely" && <div className="duplicate-actions">
-          <Button variant="destructive" disabled={busy} aria-label={`حذف نسخه‌های تکراری کسب‌وکار #${r.keep_id}`} onClick={() => perform(() => removeRecords([r]))}>{r.remove_ids.length === 1 ? "حذف نسخه تکراری" : `حذف ${r.remove_ids.length} نسخه تکراری`}</Button>
+          <Button variant="destructive" disabled={busy} aria-label={`ادغام و بایگانی نسخه‌های تکراری کسب‌وکار #${r.keep_id}`} onClick={() => perform(() => removeRecords([r]))}>ادغام و بایگانی {r.remove_ids.length} نسخه تکراری</Button>
           {(actionable.length > 1 || selected.has(duplicateGroupKey(r))) && <label className="duplicate-check"><input type="checkbox" disabled={busy} checked={selected.has(duplicateGroupKey(r))} onChange={e => setSelected(old => { const next = new Set(old); if (e.target.checked) next.add(duplicateGroupKey(r)); else next.delete(duplicateGroupKey(r)); return next; })} />انتخاب برای حذف چندتایی</label>}
         </div>}
         {r.action === "error" && <Button variant="outline" disabled={busy} onClick={() => perform(() => loadComparisons())}>بررسی دوباره مقایسه</Button>}
