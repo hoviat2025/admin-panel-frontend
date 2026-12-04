@@ -22,6 +22,7 @@ export interface MergeResult extends DuplicateGroup {
       location?: ContentChoice<{ address?: string; postal_code?: string; city?: string; country_code?: string; state?: string; latitude?: number; longitude?: number; google_maps_url?: string }>;
       google_maps_url?: ContentChoice<string>;
       phones?: ContentChoice<Snapshot["contacts"]>;
+      other_contacts?: Record<string, ContentChoice<Snapshot["contacts"]>>;
     };
   };
 }

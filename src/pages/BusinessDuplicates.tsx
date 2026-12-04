@@ -38,6 +38,11 @@ function MergedContent({ content }: { content: NonNullable<NonNullable<MergeResu
     <p><strong>شماره‌های تلفن </strong>{content.phones?.value.length ? content.phones.value.map((phone, i) => <span key={phone.value}>
       {i > 0 && "، "}<bdi>{phone.value}</bdi>{!phone.is_visible && " (پنهان)"}
     </span>) : "—"}{content.phones && <><br /><small>{sourceLabel(content.phones)}</small></>}</p>
+    {Object.entries(content.other_contacts ?? {}).map(([method, choice]) =>
+      <p className="break-all" key={method}>{choice.value.map((contact, index) => <span key={index}>
+        {index > 0 && <br />}<strong>{contact.title} </strong><bdi>{contact.value}</bdi>{!contact.is_visible && " (پنهان)"}
+      </span>)}<br /><small>{sourceLabel(choice)}</small></p>
+    )}
     {content.description && <details><summary>توضیحات نهایی</summary><p className="whitespace-pre-wrap">{content.description.value.description}</p><small>{sourceLabel(content.description)}</small></details>}
   </section>;
 }
