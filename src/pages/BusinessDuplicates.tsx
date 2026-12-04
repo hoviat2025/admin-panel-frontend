@@ -26,13 +26,15 @@ function sourceLabel(choice: ContentChoice<unknown>) {
 function MergedContent({ content }: { content: NonNullable<NonNullable<MergeResult["plan"]>["content"]> }) {
   const location = content.location?.value;
   const address = location && [location.address, location.postal_code, location.city, location.state, location.country_code].filter(Boolean).join("، ");
+  const mapLink = content.google_maps_url?.value ?? location?.google_maps_url;
   return <section className="duplicate-incremental" aria-label="نتیجه ادغام">
     <h4 className="font-bold">نتیجه ادغام</h4>
     {content.name && <p>{content.name.value}<br /><small>{sourceLabel(content.name)}</small></p>}
     {content.location && <p><strong>نشانی </strong><bdi>{address || "—"}</bdi>
       {location?.latitude != null && location.longitude != null && <> · <bdi>{location.latitude}, {location.longitude}</bdi></>}
-      {location?.google_maps_url && <><br /><bdi>{location.google_maps_url}</bdi></>}
       <br /><small>{sourceLabel(content.location)}</small></p>}
+    {mapLink && <p className="break-all"><strong>پیوند گوگل مپ </strong><bdi>{mapLink}</bdi>
+      {content.google_maps_url && <><br /><small>{sourceLabel(content.google_maps_url)}</small></>}</p>}
     <p><strong>شماره‌های تلفن </strong>{content.phones?.value.length ? content.phones.value.map((phone, i) => <span key={phone.value}>
       {i > 0 && "، "}<bdi>{phone.value}</bdi>{!phone.is_visible && " (پنهان)"}
     </span>) : "—"}{content.phones && <><br /><small>{sourceLabel(content.phones)}</small></>}</p>
