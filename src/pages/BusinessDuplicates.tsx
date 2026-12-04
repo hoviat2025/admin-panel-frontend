@@ -12,6 +12,9 @@ import "./service-management.css";
 import "./business-duplicates.css";
 
 const errorMessage = (e: unknown) => e instanceof Error ? e.message : "عملیات ناموفق بود؛ دوباره تلاش کنید.";
+const comparisonKey = (result: MergeResult) => duplicateGroupKey(result.requested_group ?? result);
+const readyToMerge = (result: MergeResult) =>
+  result.action === "preview" && result.confidence === "likely" && Boolean(result.preview_token);
 
 function sourceLabel(choice: ContentChoice<unknown>) {
   const basis = {
@@ -61,7 +64,9 @@ export default function BusinessDuplicates() {
   const [loadedFiles, setLoadedFiles] = useState<LoadedDuplicateFile[]>([]);
   const [groups, setGroups] = useState<DuplicateGroup[]>([]);
   const [results, setResults] = useState<MergeResult[]>([]);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [excluded, setExcluded] = useState<Set<string>>(new Set());
+  const [reportOpen, setReportOpen] = useState(false);
+  const [openComparison, setOpenComparison] = useState<string | null>(null);
   const [archives, setArchives] = useState<ArchivePage>({ records: [], next_after: null });
   const [archiveLoaded, setArchiveLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -140,65 +145,78 @@ export default function BusinessDuplicates() {
 
   async function installFiles(files: LoadedDuplicateFile[]) {
     const parsed = combineDuplicateFiles(files.map(f => f.text));
-    setLoadedFiles(files); setResults([]); setSelected(new Set()); setKeeperChoices({});
+    setLoadedFiles(files); setResults([]); setKeeperChoices({});
+    if (!files.length) {
+      setExcluded(new Set());
+      setReportOpen(false);
+      setOpenComparison(null);
+    }
     setGroups(parsed.groups); setReviews(parsed.reviews); setCoverage(files.length ? parsed.coverage : null);
     if (files.length) await loadComparisons(parsed.groups, parsed.reviews);
     else setMessage("فایل‌های این صفحه پاک شدند؛ اطلاعات پایگاه داده تغییری نکرد.");
   }
 
   async function loadComparisons(proposals = groups, originalReviews = reviews) {
-      setResults([]); setSelected(new Set());
-      const collected: MergeResult[] = [];
-      for (let i = 0; i < proposals.length; i += 20) {
-        const page = await mergeDuplicateGroups(proposals.slice(i, i + 20), true);
-        collected.push(...page.results.map(r => ({ ...r, proposals: originalReviews[duplicateGroupKey(r.requested_group ?? r)] }))); setResults([...collected]);
-        setMessage(`دریافت مقایسه ${Math.min(i + 20, proposals.length)} از ${proposals.length} کسب‌وکار…`);
-      }
-      setMessage(proposals.length ? "مقایسه‌ها آماده‌اند؛ تا وقتی دکمه حذف را نزنید، هیچ رکوردی تغییر نمی‌کند." : "در فایل‌های فعلی، کسب‌وکار تکراری پیشنهاد نشده است.");
+    setResults([]);
+    const collected: MergeResult[] = [];
+    for (let i = 0; i < proposals.length; i += 20) {
+      const page = await mergeDuplicateGroups(proposals.slice(i, i + 20), true);
+      collected.push(...page.results.map(r => ({ ...r, proposals: originalReviews[comparisonKey(r)] })));
+      setResults([...collected]);
+      setMessage(`دریافت مقایسه ${Math.min(i + 20, proposals.length)} از ${proposals.length} کسب‌وکار…`);
+    }
+    setMessage(proposals.length ? "" : "در فایل‌های فعلی، کسب‌وکار تکراری پیشنهاد نشده است.");
   }
 
-  async function removePossible(result: MergeResult) {
+  async function includePossible(result: MergeResult) {
     await perform(async () => {
-      const key = duplicateGroupKey(result), originalKey = duplicateGroupKey(result.requested_group ?? result), keep = keeperChoices[key] ?? result.keep_id;
+      const key = comparisonKey(result);
+      const keep = keeperChoices[key] ?? result.keep_id;
       const confirmedGroup: DuplicateGroup = { keep_id: keep, remove_ids: [result.keep_id, ...result.remove_ids].filter(id => id !== keep), confidence: "likely",
         reason: (`مدیر یکسان بودن همه موارد و نگه‌داری رکورد ${keep} را پس از بررسی تأیید کرد. ` + (result.proposals ?? [result]).map(g => g.reason).join("؛ ")).slice(0, 2000) };
       const preview = (await mergeDuplicateGroups([confirmedGroup], true)).results[0];
-      if (!result.requested_group) setGroups(old => old.map(g => duplicateGroupKey(g) === originalKey ? confirmedGroup : g));
-      const refreshed = { ...preview, proposals: result.proposals };
-      const updated = results.map(r => duplicateGroupKey(r) === key ? refreshed : r);
-      setResults(updated);
-      if (refreshed.action !== "preview" || refreshed.confidence !== "likely") {
-        setMessage("این مورد قابل حذف نیست؛ توضیح کنار مقایسه را بررسی کنید.");
-        return;
+      const refreshed = { ...preview, requested_group: preview.requested_group ?? result.requested_group, proposals: result.proposals };
+      const changed = result.records_token && refreshed.records_token !== result.records_token;
+      if (readyToMerge(refreshed) && changed) {
+        refreshed.confidence = "possible";
+        setMessage("اطلاعات تغییر کرده است. نتیجه به‌روز را دوباره بررسی کنید.");
+      } else if (readyToMerge(refreshed)) {
+        setMessage("این کسب‌وکار به ادغام اضافه شد.");
+        if (!result.requested_group) {
+          setGroups(old => old.map(g => duplicateGroupKey(g) === key ? confirmedGroup : g));
+        }
       }
-      if (refreshed.plan?.content && (!result.records_token || refreshed.records_token !== result.records_token)) {
-        setMessage("اطلاعات تغییر کرده است. نتیجه به‌روز را بررسی کنید و سپس ادغام را انجام دهید.");
-        return;
-      }
-      await removeRecords([refreshed], updated);
+      setResults(old => old.map(r => r === result ? refreshed : r));
     });
   }
 
-  async function removeRecords(chosen: MergeResult[], currentResults = results) {
-      if (!chosen.length || chosen.some(r => r.action !== "preview" || r.confidence !== "likely" || !r.preview_token)) throw new Error("ابتدا مقایسه فعلی را بررسی کنید.");
-      const updated = [...currentResults];
-      for (const r of chosen) {
+  async function mergeIncluded() {
+    await perform(async () => {
+      const updated = [...results];
+      const included = updated.flatMap((r, index) => readyToMerge(r) && !excluded.has(comparisonKey(r)) ? [{ r, index }] : []);
+      let completed = 0;
+      let failed = 0;
+      setArchiveLoaded(false);
+      for (const [step, { r, index }] of included.entries()) {
+        setMessage(`در حال ادغام ${step + 1} از ${included.length} کسب‌وکار…`);
         const { results: applied } = await mergeDuplicateGroups([{
           keep_id: r.keep_id, remove_ids: r.remove_ids, reason: r.reason, confidence: r.confidence, preview_token: r.preview_token,
         }], false);
-        const index = updated.findIndex(x => duplicateGroupKey(x) === duplicateGroupKey(r));
         updated[index] = { ...r, ...applied[0] };
+        if (applied[0].action === "merged") completed += 1;
+        else if (applied[0].action !== "already_applied") failed += 1;
         setResults([...updated]);
-        setSelected(previous => new Set([...previous].filter(key => key !== duplicateGroupKey(r))));
       }
-      setArchiveLoaded(false);
-      const failed = updated.filter(r => r.action === "error").length;
-      setMessage(failed ? "بعضی موارد انجام نشدند. توضیح خطا را ببینید و مقایسه را دوباره دریافت کنید." : "نتیجه ذخیره شد و نسخه‌های تکراری بایگانی شدند.");
+      setMessage(`${completed} کسب‌وکار ادغام شد.${failed ? ` ${failed} مورد انجام نشد. جزئیات را در گزارش ببینید.` : ""}`);
+    });
   }
 
-  const actionable = results.filter(r => r.action === "preview" && r.confidence === "likely");
-  const chosen = actionable.filter(r => selected.has(duplicateGroupKey(r)));
-  const selectedRecords = chosen.reduce((count, r) => count + r.remove_ids.length, 0);
+  const actionable = results.filter(readyToMerge);
+  const included = actionable.filter(r => !excluded.has(comparisonKey(r)));
+  const duplicateCount = included.reduce((count, r) => count + r.remove_ids.length, 0);
+  const excludedCount = actionable.length - included.length;
+  const needsReview = results.filter(r => r.action === "preview" && r.confidence === "possible").length;
+  const failedCount = results.filter(r => r.action === "blocked" || r.action === "error").length;
 
   async function loadArchives(after = 0) {
     await perform(async () => {
@@ -209,7 +227,7 @@ export default function BusinessDuplicates() {
   }
 
   return <div dir="rtl"><Header /><main className="business-workspace duplicate-workspace">
-    <header className="business-workspace__heading"><div><h1>حذف کسب‌وکارهای تکراری</h1><p>فایل نتیجه را اضافه کنید، نسخه‌ها را ببینید و دکمه حذف را بزنید. هر مقایسه، نسخه‌های یک کسب‌وکار مثل «داتو» را نشان می‌دهد.</p></div><Link to="/services">بازگشت به کسب‌وکارها</Link></header>
+    <header className="business-workspace__heading"><h1>ادغام کسب‌وکارهای تکراری</h1><Link to="/services">بازگشت به کسب‌وکارها</Link></header>
     {error && <p role="alert" className="duplicate-error">{error}</p>}
     {message && <p role="status">{message}</p>}
     <section className="duplicate-panel"><h2>۱. دریافت خروجی برای تحلیل</h2>
@@ -228,39 +246,78 @@ export default function BusinessDuplicates() {
     </section>
     <section className="duplicate-panel"><h2>۲. بررسی نتیجه هوش مصنوعی</h2>
       <div className="duplicate-controls"><label>افزودن فایل نتیجه JSON<input type="file" multiple accept=".json,application/json" disabled={busy} onChange={e => { void loadFiles(e.target.files); e.target.value = ""; }} /></label></div>
-      <p>مقایسه‌ها پس از انتخاب فایل خودکار باز می‌شوند. اطلاعات تا وقتی دکمه حذف را نزنید، تغییر نمی‌کنند.</p>
-      {coverage && <p role="status">{coverage.total === null ? `${coverage.received} فایل نتیجه خوانده شد.` : `${coverage.received} از ${coverage.total} بخش دریافت شد.`}{!coverage.complete && " می‌توانید تکراری‌های همین بخش را حذف کنید؛ بخش‌های باقی‌مانده را بعداً اضافه کنید. تا پایان همه بخش‌ها، تاریخ آخرین بررسی را جلو نبرید."}</p>}
-      {loadedFiles.length > 0 && <details className="duplicate-loaded-files"><summary>گزارش و مدیریت فایل‌ها (اختیاری)</summary>
+      {coverage && <p role="status">{coverage.total === null ? `${coverage.received} فایل نتیجه خوانده شد.` : `${coverage.received} از ${coverage.total} بخش دریافت شد.`}{!coverage.complete && " بخش‌های دیگر را می‌توانید بعداً اضافه کنید."}</p>}
+      {results.length > 0 && <div className="duplicate-review-summary">
+        {included.length > 0 && <div className="duplicate-review-action">
+          <p>{included.length} کسب‌وکار آماده ادغام است و {duplicateCount} نسخه تکراری بایگانی می‌شود.</p>
+          <Button variant="destructive" disabled={busy} onClick={mergeIncluded}>ادغام تکراری‌ها</Button>
+        </div>}
+        {(excludedCount > 0 || needsReview > 0 || failedCount > 0) && <p className="duplicate-review-status">
+          {excludedCount > 0 && <span>{excludedCount} کسب‌وکار کنار گذاشته شده</span>}
+          {needsReview > 0 && <span>{needsReview} مورد نیاز به بررسی دارد</span>}
+          {failedCount > 0 && <span>{failedCount} مورد قابل ادغام نیست</span>}
+        </p>}
+      </div>}
+      {results.length > 0 && <details className="duplicate-review-report" onToggle={e => setReportOpen(e.currentTarget.open)}>
+        <summary>جزئیات گزارش ({results.length} کسب‌وکار)</summary>
+        {reportOpen && results.map((r, index) => {
+          const key = comparisonKey(r);
+          const expanded = openComparison === key;
+          const skipped = readyToMerge(r) && excluded.has(key);
+          const name = r.records?.find(record => record.service.id === r.keep_id)?.service.name || `کسب‌وکار #${r.keep_id}`;
+          const status = skipped ? "کنار گذاشته شد" : readyToMerge(r) ? "آماده ادغام" :
+            ({ preview: "نیاز به بررسی", blocked: "قابل ادغام نیست", merged: "ادغام شد", already_applied: "قبلاً ادغام شد", error: "خطا" } as Record<string, string>)[r.action] ?? r.action;
+          return <article className="duplicate-group" key={key}>
+            <div className="duplicate-group-row">
+              <button className="duplicate-group-toggle" type="button" aria-expanded={expanded} aria-controls={`duplicate-comparison-${index}`}
+                onClick={() => setOpenComparison(expanded ? null : key)}>
+                <strong><span aria-hidden="true">{expanded ? "▾ " : "◂ "}</span>{name}</strong>
+                <span>{status} · {r.remove_ids.length} نسخه تکراری</span>
+              </button>
+              {readyToMerge(r) && <Button variant={skipped ? "outline" : "ghost"} disabled={busy}
+                aria-label={`${skipped ? "بازگرداندن به ادغام" : "کنار گذاشتن از ادغام"}: ${name}`}
+                onClick={() => setExcluded(current => {
+                  const next = new Set(current);
+                  if (skipped) next.delete(key);
+                  else next.add(key);
+                  return next;
+                })}>{skipped ? "بازگرداندن" : "کنار گذاشتن"}</Button>}
+            </div>
+            <div id={`duplicate-comparison-${index}`} className="duplicate-group-content" hidden={!expanded}>
+              {expanded && <>
+              <p>{r.reason}</p>{r.message && <p role="alert">{r.message}</p>}
+              {r.resolved_ids && <p>برخی نسخه‌ها قبلاً بایگانی شده‌اند. مقایسه بر اساس رکوردهای فعلی است.</p>}
+              {r.proposals && <details><summary>پیشنهادهای اولیه</summary>{r.proposals.map((g, i) => <p key={i}>نگه‌داری #{g.keep_id} · بایگانی {g.remove_ids.join("، ")} · {g.reason}</p>)}</details>}
+              {r.plan?.blocked.map(reason => <p className="duplicate-error" key={reason}>{reason}</p>)}
+              {r.records?.length ? <div className="duplicate-records">{r.records.map(record => <section key={record.service.id} className={record.service.id === r.keep_id ? "duplicate-keeper" : ""}>
+                <h4>{record.service.id === r.keep_id ? "نسخه پیشنهادی برای نگه‌داری" : "نسخه تکراری پیشنهادی"} <Link to={`/services/${record.service.id}`} target="_blank">#{record.service.id}</Link></h4>
+                <p>{record.service.name} · {record.service.city || "شهر نامشخص"} · {record.service.address || "نشانی نامشخص"}</p>
+                <p className="whitespace-pre-wrap">{record.service.description || "بدون توضیحات"}</p>
+                <ul>{record.contacts.map((c, i) => <li key={i}>{c.title} <bdi>{c.value}</bdi>{!c.is_visible && " (پنهان)"}</li>)}</ul>
+                <details><summary>تمام جزئیات و متن منبع</summary><pre dir="ltr">{JSON.stringify(record, null, 2)}</pre></details>
+              </section>)}</div> : null}
+              {r.plan?.content && (r.action === "preview" || r.action === "merged") && <MergedContent content={r.plan.content} />}
+              {r.action === "preview" && r.confidence === "possible" && <div className="duplicate-incremental">
+                <p>اگر این نسخه‌ها مربوط به یک کسب‌وکارند، نسخه‌ای را که باید باقی بماند انتخاب کنید.</p>
+                <div className="duplicate-controls"><label>نسخه قابل نگه‌داری
+                  <select disabled={busy} value={keeperChoices[key] ?? r.keep_id} onChange={e => setKeeperChoices(old => ({ ...old, [key]: Number(e.target.value) }))}>
+                    {r.records?.map(record => <option value={record.service.id} key={record.service.id}>#{record.service.id} · {record.service.name}</option>)}
+                  </select>
+                </label><Button variant="outline" disabled={busy} onClick={() => includePossible(r)}>افزودن به ادغام</Button></div>
+              </div>}
+              </>}
+            </div>
+          </article>;
+        })}
+      </details>}
+      {loadedFiles.length > 0 && <details className="duplicate-loaded-files"><summary>دانلود گزارش و مدیریت فایل‌ها</summary>
         <div className="duplicate-controls"><Button variant="outline" disabled={busy || !groups.length} onClick={() => perform(() => loadComparisons())}>تازه‌سازی مقایسه‌ها</Button>
           <Button variant="outline" disabled={busy || !results.length} onClick={() => downloadDuplicateFile("business-duplicates-report.json", JSON.stringify({ schema_version: "1.0", results }, null, 2))}>دانلود گزارش JSON</Button>
           <Button variant="outline" disabled={busy || !results.length} onClick={() => downloadDuplicateFile("business-duplicates-report.txt", readableDuplicateReport(results), "text/plain")}>دانلود گزارش متنی</Button></div>
         <ul>{loadedFiles.map((file, index) => <li key={index}><bdi>{file.name}</bdi><Button variant="ghost" disabled={busy} onClick={() => perform(() => installFiles(loadedFiles.filter((_, i) => i !== index)))}>برداشتن فایل از صفحه</Button></li>)}</ul>
         <Button variant="outline" disabled={busy} onClick={() => perform(() => installFiles([]))}>شروع بررسی جدید</Button>
       </details>}
-      {results.map((r, index) => <article className="duplicate-group" key={`${duplicateGroupKey(r)}:${index}`}>
-        <header><h3>{r.records?.find(record => record.service.id === r.keep_id)?.service.name || `کسب‌وکار #${r.keep_id}`}</h3><span>{({ preview: "آماده بررسی", blocked: "قابل حذف نیست", merged: "تکراری‌ها حذف و بایگانی شدند", already_applied: "قبلاً انجام شده", error: "خطا" } as Record<string, string>)[r.action] ?? r.action}{r.action === "preview" && ` · ${r.confidence === "possible" ? "نیاز به انتخاب نسخه" : "پیشنهاد هوش مصنوعی"}`}</span></header>
-        <p>{r.reason}</p>{r.message && <p role="alert">{r.message}</p>}
-        {r.resolved_ids && <p>برخی شناسه‌ها قبلاً بایگانی شده‌اند. رکوردهای فعلی در پایین نمایش داده می‌شوند؛ انتخاب نسخه را دوباره تأیید کنید.</p>}
-        {r.proposals && <details><summary>پیشنهادهای اولیه بخش‌های مختلف؛ هم‌پوشانی به معنی تأیید یکسان بودن نیست</summary>{r.proposals.map((g, i) => <p key={i}>نگه‌داری #{g.keep_id} · بایگانی {g.remove_ids.join("، ")} · {g.reason}</p>)}</details>}
-        {r.plan?.blocked.map(text => <p className="duplicate-error" key={text}>{text}</p>)}
-        <div className="duplicate-records">{r.records?.map(record => <section key={record.service.id} className={record.service.id === r.keep_id ? "duplicate-keeper" : ""}>
-          <h4>{record.service.id === r.keep_id ? "نسخه پیشنهادی برای نگه‌داری" : "نسخه تکراری پیشنهادی"}: <Link to={`/services/${record.service.id}`} target="_blank">{record.service.name} · #{record.service.id}</Link></h4>
-          <p>{record.service.city || "شهر نامشخص"} · {record.service.address || "نشانی نامشخص"}</p><p className="whitespace-pre-wrap">{record.service.description || "بدون توضیحات"}</p>
-          <ul>{record.contacts.map((c, i) => <li key={i}>{c.title}: <bdi>{c.value}</bdi>{!c.is_visible && " (پنهان)"}</li>)}</ul>
-          <p>{record.categories.length} دسته · {record.bookmarks.length} ذخیره</p>
-          <details><summary>تمام جزئیات و متن منبع</summary><pre dir="ltr">{JSON.stringify(record, null, 2)}</pre></details>
-        </section>)}</div>
-        {r.plan?.content && r.action === "preview" && <MergedContent content={r.plan.content} />}
-        {r.plan && r.action === "preview" && <p>رکورد #{r.keep_id} باقی می‌ماند و {r.remove_ids.length} نسخه تکراری بایگانی می‌شود.</p>}
-        {r.action === "preview" && r.confidence === "possible" && <div className="duplicate-incremental"><p>اگر همه این موارد مربوط به یک کسب‌وکارند، نسخه کامل‌تر را انتخاب کنید؛ در شرایط برابر، جدیدتر اولویت دارد. دکمه زیر نسخه انتخابی را نگه می‌دارد و بقیه را حذف می‌کند.</p><div className="duplicate-controls"><label>نسخه قابل نگه‌داری<select disabled={busy} value={keeperChoices[duplicateGroupKey(r)] ?? r.keep_id} onChange={e => setKeeperChoices(old => ({ ...old, [duplicateGroupKey(r)]: Number(e.target.value) }))}>{r.records?.map(record => <option value={record.service.id} key={record.service.id}>#{record.service.id} · {record.service.name}</option>)}</select></label><Button variant="destructive" disabled={busy} onClick={() => removePossible(r)}>نگه‌داری این نسخه و حذف بقیه</Button></div></div>}
-        {r.action === "preview" && r.confidence === "likely" && <div className="duplicate-actions">
-          <Button variant="destructive" disabled={busy} aria-label={`ادغام و بایگانی نسخه‌های تکراری کسب‌وکار #${r.keep_id}`} onClick={() => perform(() => removeRecords([r]))}>ادغام و بایگانی {r.remove_ids.length} نسخه تکراری</Button>
-          {(actionable.length > 1 || selected.has(duplicateGroupKey(r))) && <label className="duplicate-check"><input type="checkbox" disabled={busy} checked={selected.has(duplicateGroupKey(r))} onChange={e => setSelected(old => { const next = new Set(old); if (e.target.checked) next.add(duplicateGroupKey(r)); else next.delete(duplicateGroupKey(r)); return next; })} />انتخاب برای حذف چندتایی</label>}
-        </div>}
-        {r.action === "error" && <Button variant="outline" disabled={busy} onClick={() => perform(() => loadComparisons())}>بررسی دوباره مقایسه</Button>}
-      </article>)}
     </section>
-    {selectedRecords > 0 && <section className="duplicate-panel duplicate-bulk"><p>{chosen.length} کسب‌وکار انتخاب شده؛ نسخه پیشنهادی هرکدام نگه داشته می‌شود.</p><Button variant="destructive" disabled={busy} onClick={() => perform(() => removeRecords(chosen))}>حذف {selectedRecords} رکورد تکراری انتخاب‌شده</Button></section>}
     <details className="duplicate-panel"><summary>بایگانی نسخه‌های حذف‌شده (اختیاری)</summary><Button variant="outline" disabled={busy} onClick={() => loadArchives()}>دریافت بایگانی</Button>
       {archiveLoaded && !archives.records.length && <p>بایگانی خالی است.</p>}
       <ul>{archives.records.map(a => <li key={a.original_id}>#{a.original_id} ← {a.survivor_id ? <Link to={`/services/${a.survivor_id}`}>#{a.survivor_id}</Link> : "رکورد اصلی دیگر موجود نیست"} · {a.reason} <Button variant="outline" disabled={busy} onClick={() => perform(async () => downloadDuplicateFile(`business-archive-${a.original_id}.json`, JSON.stringify(await archivedRecord(a.original_id), null, 2)))}>دانلود نسخه کامل</Button></li>)}</ul>
