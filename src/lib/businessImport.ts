@@ -1,7 +1,8 @@
 import { API_BASE_URL } from "@/config";
 import { authenticatedFetch } from "@/lib/authSession";
 import catalogue from "@/data/import-category-catalogue.json";
-import { canonicalCategoryKey, mergeDefinitions, readImportFiles, type Definition } from "@/lib/categoryImport";
+import { activeCategoryDocument, canonicalCategoryKey, mergeDefinitions, readImportFiles, type Definition } from "@/lib/categoryImport";
+import { fetchCategories } from "@/lib/serviceApi";
 
 type JsonObject = Record<string, unknown>;
 export type { Definition } from "@/lib/categoryImport";
@@ -16,8 +17,9 @@ export type ImportResult = { external_id: string; name?: string; service_id?: nu
 export type PreparedImport = { rows: ImportRow[]; definitions: Definition[]; skipped: JsonObject[]; files: string[] };
 
 export async function prepareImport(files: File[]): Promise<PreparedImport> {
-  const docs = await readImportFiles(files);
-  const groups: unknown[] = [catalogue];
+  const [docs, existingCategories] = await Promise.all([readImportFiles(files), fetchCategories(true)]);
+  const active = activeCategoryDocument(existingCategories);
+  const groups: unknown[] = existingCategories.length ? [] : [catalogue];
   const rows: ImportRow[] = [], skipped: JsonObject[] = [], seen = new Set<string>();
   for (const [index, file] of files.entries()) {
     const doc = docs[index] as ImportDocument;
@@ -41,9 +43,10 @@ export async function prepareImport(files: File[]): Promise<PreparedImport> {
     skipped.push(...doc.skipped.map(item => ({ ...item, file: file.name })));
   }
   if (!rows.length) throw new Error("هیچ کسب‌وکاری برای ورود وجود ندارد.");
-  // Import the entire catalogue before businesses, including unused suggestions.
+  // Validate against the current catalogue. Only suggestions need to go to
+  // the category importer, plus the preset when setting up an empty directory.
   const definitions = mergeDefinitions(groups);
-  const byKey = new Map(definitions.map(d => [d.key, d]));
+  const byKey = new Map([...active.parents, ...active.categories, ...definitions].map(d => [canonicalCategoryKey(d.key), d]));
   for (const row of rows) for (const assignment of row.category_assignments) {
     const d = byKey.get(assignment.category_key);
     if (!d?.parent_keys?.length) throw new Error(`${row.service.name}: دسته دومرحله‌ای معتبر برای ${assignment.category_key} وجود ندارد.`);

@@ -1,6 +1,7 @@
 import catalogue from "@/data/import-category-catalogue.json";
 import { API_BASE_URL } from "@/config";
 import { authenticatedFetch } from "@/lib/authSession";
+import type { Category } from "@/types/service";
 
 export type Definition = { key: string; name: string; primary_parent_key?: string | null; parent_keys?: string[]; reason?: string };
 export type CategoryImportResult = { key: string; name: string; action: "created" | "skipped"; level: number; category_id: number | null };
@@ -46,6 +47,30 @@ export function mergeDefinitions(groups: unknown[]): Definition[] {
 
 export function categoryDocument(definitions: Definition[]) {
   return { schema_version: "1.0", parents: definitions.filter(d => !d.parent_keys?.length), categories: definitions.filter(d => !!d.parent_keys?.length) };
+}
+
+export function activeCategoryDocument(categories: Category[]) {
+  const roots = categories.filter(category => category.is_active && category.parent_id === null);
+  const rootKeys = new Map(roots.map(category => [category.id, category.slug]));
+  const children: Definition[] = [];
+  for (const category of categories) {
+    if (!category.is_active || category.parent_id === null) continue;
+    const primaryKey = rootKeys.get(category.parent_id);
+    const parentIds = [...new Set([category.parent_id, ...category.parent_ids])];
+    const parentKeys = parentIds.flatMap(id => {
+      const key = rootKeys.get(id);
+      return key === undefined ? [] : [key];
+    });
+    // Import validation requires every parent of an assignable category to be active.
+    if (!primaryKey || parentKeys.length !== parentIds.length) continue;
+    children.push({
+      key: category.slug,
+      name: category.name,
+      primary_parent_key: primaryKey,
+      parent_keys: parentKeys,
+    });
+  }
+  return categoryDocument([...roots.map(category => ({ key: category.slug, name: category.name })), ...children]);
 }
 
 export function baseDefinitions(): Definition[] {

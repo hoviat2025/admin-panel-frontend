@@ -2,10 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Header } from "@/components/Header";
 import { prepareImport, sendImport, splitImport, type ImportResult, type PreparedImport } from "@/lib/businessImport";
-import { baseDefinitions, categoryDocument, prepareCategoryImport, sendCategories, type CategoryImportResult } from "@/lib/categoryImport";
+import { activeCategoryDocument, baseDefinitions, categoryDocument, prepareCategoryImport, sendCategories, type CategoryImportResult } from "@/lib/categoryImport";
+import { fetchCategories } from "@/lib/serviceApi";
+import extractionPrompt from "@/data/telegram-business-extraction-prompt.md?raw";
 import "./business-import.css";
 
 const actions = { created: "افزودن", updated: "به‌روزرسانی", skipped: "بدون تغییر", error: "خطا" };
+function downloadFile(name: string, content: string, type: string) {
+  const url = URL.createObjectURL(new Blob([content], { type: `${type};charset=utf-8` }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export default function BusinessImport() {
   const [prepared, setPrepared] = useState<PreparedImport | null>(null);
   const [content, setContent] = useState<"combined" | "categories">(() => new URLSearchParams(window.location.search).get("type") === "categories" ? "categories" : "combined");
@@ -14,6 +25,8 @@ export default function BusinessImport() {
   const [mode, setMode] = useState<"add" | "update">("add");
   const [status, setStatus] = useState<"published" | "draft">("published");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [downloadingCatalogue, setDownloadingCatalogue] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
   const [results, setResults] = useState<ImportResult[]>([]), [previewed, setPreviewed] = useState(false), [applied, setApplied] = useState(false);
   const [progress, setProgress] = useState(0), [filter, setFilter] = useState("");
   const stop = useRef(false);
@@ -53,8 +66,19 @@ export default function BusinessImport() {
   };
   const downloadCategories = () => {
     if (!prepared) return;
-    const url = URL.createObjectURL(new Blob([JSON.stringify(categoryDocument(prepared.definitions), null, 2)], { type: "application/json" }));
-    const a = document.createElement("a"); a.href = url; a.download = "category-catalogue.json"; a.click(); URL.revokeObjectURL(url);
+    downloadFile("import-category-definitions.json", JSON.stringify(categoryDocument(prepared.definitions), null, 2), "application/json");
+  };
+  const downloadActiveCatalogue = async () => {
+    setDownloadingCatalogue(true);
+    setDownloadError("");
+    try {
+      const catalogue = activeCategoryDocument(await fetchCategories(false));
+      downloadFile("category-catalogue.json", JSON.stringify(catalogue, null, 2), "application/json");
+    } catch (error) {
+      setDownloadError(error instanceof Error ? error.message : "دریافت دسته‌بندی‌ها ناموفق بود.");
+    } finally {
+      setDownloadingCatalogue(false);
+    }
   };
   const renderCategory = (d: PreparedImport["definitions"][number]) => {
     const result = categoryResults.find(r => r.key === d.key);
@@ -63,9 +87,18 @@ export default function BusinessImport() {
   return <div dir="rtl" className="business-import"><Header /><main>
     <Link to="/services">← مدیریت کسب‌وکارها</Link><h1>ورود اطلاعات از JSON</h1>
     <p>فایل‌ها ابتدا در مرورگر خوانده می‌شوند. پیش‌نمایش چیزی ذخیره نمی‌کند؛ ثبت نهایی در دسته‌های کوچک انجام می‌شود.</p>
+    <section>
+      <h2>آماده‌سازی فایل با هوش مصنوعی</h2>
+      <p>این دو فایل را همراه متن خام تلگرام به هوش مصنوعی بدهید. سپس فایل JSON حاصل را در همین صفحه وارد کنید.</p>
+      <div className="import-buttons">
+        <button type="button" onClick={() => downloadFile("telegram-business-extraction-prompt.md", extractionPrompt, "text/markdown")}>دانلود دستور استخراج</button>
+        <button type="button" disabled={downloadingCatalogue} onClick={downloadActiveCatalogue}>{downloadingCatalogue ? "در حال دریافت دسته‌ها…" : "دانلود دسته‌های فعلی"}</button>
+      </div>
+      {downloadError && <p role="alert" className="import-error">{downloadError}</p>}
+    </section>
     <div className="import-buttons" role="group" aria-label="نوع ورود"><button disabled={busy} aria-pressed={content === "combined"} onClick={() => { setContent("combined"); setPrepared(null); setError(""); invalidate(); }}>کسب‌وکارها و دسته‌ها</button><button disabled={busy} aria-pressed={content === "categories"} onClick={() => { setContent("categories"); setPrepared(null); setError(""); invalidate(); }}>فقط دسته‌بندی‌ها</button></div>
     <section>
-    <p>{content === "combined" ? "ابتدا فهرست پایه و همه دسته‌های پیشنهادی ثبت می‌شوند؛ سپس کسب‌وکارها وارد می‌شوند." : "فایل دسته‌بندی یا فایل استخراج را انتخاب کنید. فقط دسته‌ها ثبت می‌شوند و کسب‌وکارها تغییری نمی‌کنند."}</p>
+    <p>{content === "combined" ? "دسته‌های فعلی برای بررسی استفاده می‌شوند. پیش از ورود کسب‌وکارها، دسته‌های پیشنهادی ثبت می‌شوند." : "فایل دسته‌بندی یا فایل استخراج را انتخاب کنید. فقط دسته‌ها ثبت می‌شوند و کسب‌وکارها تغییری نمی‌کنند."}</p>
     {content === "categories" && <div className="import-buttons"><button disabled={busy} onClick={() => { invalidate(); setError(""); setPrepared({ definitions: baseDefinitions(), rows: [], skipped: [], files: ["فهرست پایه"] }); }}>استفاده از فهرست پایه</button></div>}
     <label className="import-file">انتخاب یک یا چند فایل JSON<input key={content} type="file" accept=".json,application/json" multiple disabled={busy} onChange={async e => {
       const files = Array.from(e.target.files || []); invalidate(); setPrepared(null); setError(""); setBusy(true);
@@ -81,7 +114,7 @@ export default function BusinessImport() {
     </>}
     {error && <p role="alert" className="import-error">{error}</p>}
     </section>
-    {prepared && <section><h2>گروه‌ها و دسته‌ها</h2><p>دسته‌های موجود بدون تغییر می‌مانند. اختلاف نام یا والد باید پیش از ثبت برطرف شود.</p>
+    {prepared && prepared.definitions.length > 0 && <section><h2>گروه‌ها و دسته‌ها</h2><p>دسته‌های موجود بدون تغییر می‌مانند. اختلاف نام یا والد باید پیش از ثبت برطرف شود.</p>
       {prepared.definitions.filter(d => !d.parent_keys?.length).map(group => {
         const children = prepared.definitions.filter(d => d.parent_keys?.includes(group.key));
         const result = categoryResults.find(r => r.key === group.key);
