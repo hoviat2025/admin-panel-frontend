@@ -38,6 +38,18 @@ export interface LocationCity { id: number; city: string; count: number }
 export interface LocationState { id: number; state: string; total: number; cities: LocationCity[] }
 export interface LocationCountry { country_code: string; total: number; states: LocationState[] }
 export interface LocationCityRecord { id: number; state_id: number; name: string; aliases: string[] }
+export interface AdminLocationState { id: number; country_code: string; name: string }
+export interface AdminLocationCatalogue { states: AdminLocationState[]; cities: LocationCityRecord[] }
+
+export async function fetchAdminLocationCatalogue(): Promise<AdminLocationCatalogue> {
+  return (await request<AdminLocationCatalogue>("/locations/catalogue")).data;
+}
+
+export async function addLocationCityAlias(cityId: number, alias: string): Promise<LocationCityRecord> {
+  return (await request<LocationCityRecord>(`/locations/cities/${cityId}/aliases`, {
+    method: "POST", body: JSON.stringify({ alias }),
+  })).data;
+}
 
 /** Canonical shared places; includes cities that do not have a listing yet. */
 export async function fetchLocationCatalogue(): Promise<LocationCountry[]> {
@@ -46,8 +58,10 @@ export async function fetchLocationCatalogue(): Promise<LocationCountry[]> {
 }
 
 /** Admin additions become shared choices rather than arbitrary listing text. */
-export async function createLocationCity(stateId: number, name: string): Promise<LocationCityRecord> {
-  return (await request<LocationCityRecord>("/locations/cities", { method: "POST", body: JSON.stringify({ state_id: stateId, name }) })).data;
+export async function createLocationCity(stateId: number, name: string, aliases: string[] = []): Promise<LocationCityRecord> {
+  return (await request<LocationCityRecord>("/locations/cities", {
+    method: "POST", body: JSON.stringify({ state_id: stateId, name, aliases }),
+  })).data;
 }
 
 export interface Envelope<T> {

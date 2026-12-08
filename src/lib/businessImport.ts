@@ -13,7 +13,8 @@ export type ImportRow = {
   metadata: JsonObject; sources: JsonObject[]; expected_updated_at?: string | null;
 };
 export type ImportDocument = { schema_version: string; sources: JsonObject[]; businesses: Omit<ImportRow, "sources">[]; skipped: JsonObject[]; category_suggestions: { parents: Definition[]; categories: Definition[] } };
-export type ImportResult = { external_id: string; name?: string; service_id?: number; action: "created" | "updated" | "skipped" | "error"; message?: string; expected_updated_at?: string | null; new_categories?: { key: string; name: string }[] };
+export type CityIssue = { reason: "unknown" | "ambiguous" | "missing_country"; country_code: string | null; state: string | null; city: string };
+export type ImportResult = { external_id: string; name?: string; service_id?: number; action: "created" | "updated" | "skipped" | "error"; message?: string; expected_updated_at?: string | null; new_categories?: { key: string; name: string }[]; city_issue?: CityIssue };
 export type PreparedImport = { rows: ImportRow[]; definitions: Definition[]; skipped: JsonObject[]; files: string[] };
 
 export async function prepareImport(files: File[]): Promise<PreparedImport> {
